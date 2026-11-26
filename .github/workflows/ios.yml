@@ -1,4 +1,4 @@
-name: iOS (AUv3 + IPA)
+﻿name: iOS (AUv3 + IPA)
 
 # Builds the iPadOS targets (AUv3 extension + standalone host app) on a macOS
 # runner and packages a sideloadable .ipa that contains the AUv3 extension.
@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configure
         run: >-
@@ -76,7 +76,7 @@ jobs:
     env:
       SIGNING_AVAILABLE: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Select the newest installed Xcode
         run: |
@@ -90,7 +90,7 @@ jobs:
       # JUCE is fetched from its release archive; caching keeps that download off
       # every run. The key includes the version, so bumping it refreshes the cache.
       - name: Cache JUCE
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.BUILD_DIR }}/_deps
           key: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}
@@ -231,7 +231,7 @@ jobs:
           cat dist/SHA256SUMS
 
       - name: Upload IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PRODUCT_SLUG }}-ipa
           path: dist/${{ env.PRODUCT_SLUG }}-ios.ipa
@@ -239,7 +239,7 @@ jobs:
           retention-days: 30
 
       - name: Upload AUv3 extension
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PRODUCT_SLUG }}-auv3
           path: appex/*.zip
@@ -247,7 +247,7 @@ jobs:
           retention-days: 30
 
       - name: Upload checksums
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PRODUCT_SLUG }}-checksums
           path: dist/SHA256SUMS

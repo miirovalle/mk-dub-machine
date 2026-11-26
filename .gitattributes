@@ -1,0 +1,21 @@
+# Keep shell scripts, workflows and YAML in LF so they run unchanged on macOS and
+# Linux runners. Windows sources are normalised by Git on checkout instead.
+* text=auto eol=lf
+
+*.sh            text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.py            text eol=lf
+CMakeLists.txt  text eol=lf
+*.cmake         text eol=lf
+
+*.cmd           text eol=crlf
+*.bat           text eol=crlf
+
+# Binary assets: never convert
+*.png           binary
+*.jpg           binary
+*.zip           binary
+*.ipa           binary
+*.p12           binary
+*.mobileprovision binary

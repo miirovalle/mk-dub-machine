@@ -33,3 +33,4 @@ dist/
 Payload/
 *.ipa
 *.appex.zip
+ipa/

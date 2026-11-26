@@ -118,6 +118,47 @@ cmake --build build-ios --config Release --target MKDubMachine_Standalone MKDubM
 
 The iOS targets are configured as iPad-only (`TARGETED_DEVICE_FAMILY 2`), iPadOS 17 minimum, arm64 only, with `-O3`, LTO, hardened runtime and the app icon generated from `Resources/Icon-1024.png`.
 
+### iPadOS IPA from GitHub Actions
+
+`.github/workflows/ios.yml` builds the AUv3 extension and the standalone host app on a
+`macos-15` runner and packages a sideloadable `.ipa`. It runs on every push to
+`main`, on pull requests, and on demand from the Actions tab.
+
+Two jobs:
+
+1. **DSP tests** (`ubuntu-latest`, ~20 s) — configures with `MK_BUILD_PLUGIN=OFF`, so the
+   portable core builds without JUCE, runs CTest and renders every factory preset. A
+   broken engine never reaches the macOS runner.
+2. **AUv3 + IPA** (`macos-15`, ~6 min) — picks the newest installed Xcode, caches the JUCE
+   download, configures for iOS/arm64, builds `MKDubMachine_Standalone` +
+   `MKDubMachine_AUv3`, verifies the `.appex` really is embedded in `PlugIns`, and
+   uploads three artefacts: the IPA, the raw `.appex` zip, and `SHA256SUMS`.
+
+Get the IPA from the run page (**Actions → iOS (AUv3 + IPA) → the run → Artifacts**), or:
+
+```bash
+gh run download --repo miirovalle/mk-dub-machine -n mk-dub-machine-ipa -D ipa
+```
+
+The IPA is **unsigned**. Install it by re-signing on device with Sideloadly, AltStore or
+TrollStore. After installing, **launch the app once** — iOS only registers an AUv3
+extension with the system after its host app has run. The plug-in then appears in
+GarageBand, AUM, Cubasis and any other AUv3 host as *MK: MK Dub Machine*
+(`aumu`, subtype `Mkds`).
+
+For a signed IPA that installs directly, add these repository secrets; the workflow
+detects `BUILD_CERTIFICATE_BASE64` and switches to manual code signing automatically:
+
+| Secret | Contents |
+| --- | --- |
+| `BUILD_CERTIFICATE_BASE64` | Apple Development `.p12`, base64 encoded |
+| `P12_PASSWORD` | password of that `.p12` |
+| `PROVISIONING_PROFILE_BASE64` | `.mobileprovision`, base64 encoded |
+| `PROVISIONING_PROFILE_SPECIFIER` | profile name exactly as shown in the portal |
+| `DEVELOPMENT_TEAM` | Apple team id |
+
+Without the secrets the workflow still produces a working unsigned IPA.
+
 ### Tests, renderer, benchmark
 
 ```bash
@@ -213,6 +254,8 @@ The whole audio core builds and runs without JUCE, which is why the DSP test sui
 | `mkdub_tests` (27 DSP tests) | all pass — wavetable budget, filter stability at maximum resonance, envelope release to silence, polyphony cap, chords, kill/freeze/infinite echo, reverb decay per type, saturation bounds, bit-crush quantisation, frequency-shift spectrum, width, oversampler DC gain, parameter range/normalisation, every preset renders audible finite audio |
 | `MKDubMachineSmoke` | processor, parameters, MIDI, state, preset files, MIDI learn, thread safety (1.7M parameter writes + state round trips while processing), editor construction and offscreen rendering of every tab |
 | `pluginval --strictness-level 10` | passes |
+| GitHub Actions iOS build | DSP tests pass on Linux; AUv3 + IPA build green in 6m12s on macOS |
+| IPA inspection | app `com.mk.dubmachine` and appex `com.mk.dubmachine.dubmachineAUv3`, `com.apple.AudioUnit-UI`, `aumu` / `Mkds` / `Mkdm`, both binaries arm64, appex embedded in `PlugIns` |
 | Preset renders | 10/10 audible, peak < 1.0, no clipped samples, no DC offset |
 | Benchmark | 19x realtime on the worst-case patch |
 
