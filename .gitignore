@@ -1,0 +1,35 @@
+# Build output
+build/
+build-*/
+cmake-build*/
+out/
+
+# Local scratch
+tmpobj/
+*.user
+*.suo
+.vs/
+
+# Rendered audio and generated snapshots (regenerate with the tools)
+renders/
+*.wav
+ui-snapshots/
+
+# Xcode / macOS
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Signing material must never be committed
+*.p12
+*.mobileprovision
+*.cer
+*.provisionprofile
+keychain*
+
+# Distribution output
+dist/
+Payload/
+*.ipa
+*.appex.zip

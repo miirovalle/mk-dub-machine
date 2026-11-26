@@ -1,0 +1,255 @@
+name: iOS (AUv3 + IPA)
+
+# Builds the iPadOS targets (AUv3 extension + standalone host app) on a macOS
+# runner and packages a sideloadable .ipa that contains the AUv3 extension.
+#
+# The IPA is unsigned by default, which is what Sideloadly / AltStore expect:
+# they re-sign on install. If the signing secrets below are configured the
+# workflow switches to manual code signing and verifies the signature instead.
+#
+# Optional secrets for a signed, directly installable IPA:
+#   BUILD_CERTIFICATE_BASE64        Apple Development .p12, base64 encoded
+#   P12_PASSWORD                    password of that .p12
+#   PROVISIONING_PROFILE_BASE64     .mobileprovision, base64 encoded
+#   PROVISIONING_PROFILE_SPECIFIER  profile name exactly as shown in the portal
+#   DEVELOPMENT_TEAM                Apple team id
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".gitignore"
+      - ".gitattributes"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IOS_DEPLOYMENT_TARGET: "17.0"
+  JUCE_VERSION: "9.0.5"
+  BUILD_DIR: build-ios
+  PRODUCT_SLUG: mk-dub-machine
+
+jobs:
+  # The portable DSP core has no JUCE dependency, so it builds and tests in a
+  # minute on Linux. Running it first means a broken engine never reaches the
+  # expensive macOS job.
+  dsp-tests:
+    name: DSP tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-tests
+          -DCMAKE_BUILD_TYPE=Release
+          -DMK_BUILD_PLUGIN=OFF
+          -DMK_BUILD_TESTS=ON
+          -DMK_BUILD_RENDERER=ON
+
+      - name: Build
+        run: cmake --build build-tests --parallel 4
+
+      - name: Run tests
+        run: ctest --test-dir build-tests --output-on-failure
+
+      - name: Render factory presets
+        run: |
+          mkdir -p renders
+          ./build-tests/mkdub_render renders
+
+  ipa:
+    name: AUv3 + IPA
+    needs: dsp-tests
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      SIGNING_AVAILABLE: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest installed Xcode
+        run: |
+          set -eu
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          cmake --version | head -n 1
+
+      # JUCE is fetched from its release archive; caching keeps that download off
+      # every run. The key includes the version, so bumping it refreshes the cache.
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/_deps
+          key: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}
+
+      - name: Import signing certificate
+        if: env.SIGNING_AVAILABLE == 'true'
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+        run: |
+          set -eu
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          echo "$BUILD_CERTIFICATE_BASE64" | base64 --decode > certificate.p12
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security set-keychain-settings -lut 21600 build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import certificate.p12 -k build.keychain -P "$P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" build.keychain > /dev/null
+          rm certificate.p12
+          security find-identity -v -p codesigning build.keychain
+
+      - name: Install provisioning profile
+        if: env.SIGNING_AVAILABLE == 'true'
+        env:
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -eu
+          echo "$PROVISIONING_PROFILE_BASE64" | base64 --decode > profile.mobileprovision
+          security cms -D -i profile.mobileprovision > profile.plist
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' profile.plist)
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp profile.mobileprovision \
+             "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          /usr/libexec/PlistBuddy -c 'Print :Name' profile.plist
+
+      - name: Configure
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+          PROVISIONING_PROFILE_SPECIFIER: ${{ secrets.PROVISIONING_PROFILE_SPECIFIER }}
+        run: |
+          set -eu
+          common=(
+            -S .
+            -B "$BUILD_DIR"
+            -G Xcode
+            -DCMAKE_SYSTEM_NAME=iOS
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+            -DCMAKE_XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET"
+            -DMK_BUILD_PLUGIN=ON
+            -DMK_BUILD_TESTS=OFF
+            -DMK_BUILD_RENDERER=OFF
+            -DMK_JUCE_VERSION="$JUCE_VERSION"
+            -DMK_JUCE_PATH=""
+          )
+          if [ "$SIGNING_AVAILABLE" = "true" ]; then
+            echo "Configuring with manual code signing"
+            cmake "${common[@]}" \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Manual \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="Apple Development" \
+              -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
+              -DCMAKE_XCODE_ATTRIBUTE_PROVISIONING_PROFILE_SPECIFIER="$PROVISIONING_PROFILE_SPECIFIER"
+          else
+            echo "Configuring unsigned"
+            cmake "${common[@]}" \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
+          fi
+
+      - name: Build app and AUv3 extension
+        run: |
+          set -eu
+          cmake --build "$BUILD_DIR" --config Release \
+            --target MKDubMachine_Standalone MKDubMachine_AUv3 --parallel 3
+
+      - name: Package IPA
+        run: |
+          set -eu
+          ARTEFACTS="$BUILD_DIR/MKDubMachine_artefacts/Release"
+          echo "--- artefacts ---"
+          find "$ARTEFACTS" -maxdepth 3 \
+            \( -name '*.app' -o -name '*.appex' \) -print || true
+
+          APP_PATH=$(find "$ARTEFACTS" -type d -name '*.app' -print -quit)
+          [ -n "$APP_PATH" ] || {
+            echo "No .app produced"
+            find "$BUILD_DIR" -maxdepth 6 \( -name '*.app' -o -name '*.appex' \)
+            exit 1
+          }
+          echo "App: $APP_PATH"
+
+          EMBEDDED_APPEX=$(find "$APP_PATH/PlugIns" -type d -name '*.appex' -print -quit 2>/dev/null || true)
+
+          if [ -z "$EMBEDDED_APPEX" ]; then
+            SIDE_APPEX=$(find "$ARTEFACTS" -type d -name '*.appex' -print -quit)
+            [ -n "$SIDE_APPEX" ] || {
+              echo "No AUv3 .appex produced"
+              ls -R "$APP_PATH"
+              exit 1
+            }
+            if [ "$SIGNING_AVAILABLE" = "true" ]; then
+              echo "Refusing to add an extension to a signed app: it would invalidate the signature"
+              exit 1
+            fi
+            echo "Extension was not embedded; adding $SIDE_APPEX to PlugIns"
+            mkdir -p "$APP_PATH/PlugIns"
+            cp -R "$SIDE_APPEX" "$APP_PATH/PlugIns/"
+            EMBEDDED_APPEX="$APP_PATH/PlugIns/$(basename "$SIDE_APPEX")"
+          fi
+          echo "AUv3 extension: $EMBEDDED_APPEX"
+
+          echo "--- bundle identifiers ---"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EMBEDDED_APPEX/Info.plist"
+          /usr/libexec/PlistBuddy \
+            -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EMBEDDED_APPEX/Info.plist"
+
+          if [ "$SIGNING_AVAILABLE" = "true" ]; then
+            codesign --verify --deep --strict "$APP_PATH"
+            codesign -dv --verbose=2 "$APP_PATH" 2>&1 | grep -E 'Identifier|TeamIdentifier|Authority' || true
+          else
+            echo "Unsigned build: re-sign on install with Sideloadly or AltStore."
+          fi
+
+          mkdir -p dist appex
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload "dist/$PRODUCT_SLUG-ios.ipa"
+          ditto -c -k --sequesterRsrc --keepParent "$EMBEDDED_APPEX" \
+            "appex/$(basename "$EMBEDDED_APPEX").zip"
+
+          ls -lh dist appex
+          shasum -a 256 dist/*.ipa appex/*.zip > dist/SHA256SUMS
+          cat dist/SHA256SUMS
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PRODUCT_SLUG }}-ipa
+          path: dist/${{ env.PRODUCT_SLUG }}-ios.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload AUv3 extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PRODUCT_SLUG }}-auv3
+          path: appex/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PRODUCT_SLUG }}-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
